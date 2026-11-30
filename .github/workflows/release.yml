@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       simple_release:
-        description: 'Simple release: only x86_64 GHCR image, skip other artifacts'
+        description: 'Image-only mode (unavailable on liushili0319/sub2api)'
         required: false
         type: boolean
         default: false
@@ -29,7 +29,8 @@ permissions:
   contents: read
 
 env:
-  SIMPLE_RELEASE: ${{ inputs.simple_release == true || vars.SIMPLE_RELEASE == 'true' }}
+  # The fork's updater requires the archives and checksums from a full release.
+  SIMPLE_RELEASE: ${{ github.repository != 'liushili0319/sub2api' && (inputs.simple_release == true || vars.SIMPLE_RELEASE == 'true') }}
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
 
 jobs:

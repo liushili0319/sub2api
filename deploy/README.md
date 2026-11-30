@@ -249,6 +249,14 @@ docker compose up -d
 docker compose down -v
 ```
 
+### In-place updates from the fork
+
+For an existing Docker installation, deploy a custom image built from the updated `liushili0319/sub2api` source once. Keep the existing data mounts and `restart: unless-stopped`, and add `sub2api_bin:/app/bin` to the `sub2api` service and `sub2api_bin:` to the top-level `volumes` section. The local-directory Compose file uses `./bin:/app/bin` for the same purpose. Recreate the application container from your existing Compose project with `docker compose up -d --no-deps sub2api`.
+
+For each later version, push a new `vX.Y.Z` tag to the fork or run its **Release** workflow for that tag. Confirm that the GitHub Release includes the server's archive (for example, `sub2api_X.Y.Z_linux_amd64.tar.gz`) and `checksums.txt`. The fork always uses full releases. In the admin sidebar, open the version badge, select **Update Now**, then select **Restart Now** after the update succeeds.
+
+The entrypoint copies the bundled program to `/app/bin/sub2api` on first launch. The updated program and its backup persist across container recreation. To use the binary from a new base image, stop Sub2API and deliberately remove only the current program from the program mount before starting it with the new image. If the updated program fails to start, stop the service and move `sub2api.backup` to `sub2api` in the program mount before restarting. A binary rollback leaves any previously applied database migrations in place.
+
 ### Environment Variables
 
 | Variable | Required | Default | Description |

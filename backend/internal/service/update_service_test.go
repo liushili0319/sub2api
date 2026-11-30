@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,12 +30,13 @@ func (s *updateServiceCacheStub) SetUpdateInfo(_ context.Context, data string, _
 
 type updateServiceGitHubClientStub struct {
 	release        *GitHubRelease
+	latestErr      error
 	recentReleases []*GitHubRelease
 	recentErr      error
 }
 
 func (s *updateServiceGitHubClientStub) FetchLatestRelease(context.Context, string) (*GitHubRelease, error) {
-	return s.release, nil
+	return s.release, s.latestErr
 }
 
 func (s *updateServiceGitHubClientStub) FetchRecentReleases(context.Context, string, int) ([]*GitHubRelease, error) {
@@ -67,6 +69,16 @@ func TestUpdateServicePerformUpdateNoUpdateReturnsSentinel(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrNoUpdateAvailable))
 	require.ErrorIs(t, err, ErrNoUpdateAvailable)
+}
+
+func TestUpdateServiceIgnoresCachedReleaseFromAnotherRepository(t *testing.T) {
+	for _, repository := range []string{"", "Wei-Shaw/sub2api"} {
+		cache := &updateServiceCacheStub{}
+		svc := NewUpdateService(cache, &updateServiceGitHubClientStub{latestErr: errors.New("GitHub unavailable")}, "0.2.26", "release")
+		svc.saveToCache(context.Background(), &UpdateInfo{LatestVersion: "0.2.27", ReleaseInfo: &ReleaseInfo{}})
+		cache.data = strings.Replace(cache.data, githubRepo, repository, 1)
+		require.ErrorIs(t, svc.PerformUpdate(context.Background()), ErrNoUpdateAvailable)
+	}
 }
 
 func newRollbackTestService(current string, releases []*GitHubRelease) *UpdateService {
