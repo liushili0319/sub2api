@@ -22,7 +22,16 @@
           <label class="flex min-h-10 items-center gap-2 text-sm"><input v-model="draft.enabled" data-test="capture-enabled" type="checkbox" :disabled="!runtime" class="h-4 w-4 rounded" />{{ tx('保存用户输入和模型回复', 'Save prompts and model replies') }}</label>
           <label class="flex min-h-10 items-center gap-2 text-sm"><input v-model="draft.redact_sensitive" data-test="capture-redaction" type="checkbox" :disabled="!runtime" class="h-4 w-4 rounded" />{{ tx('脱敏保存', 'Redact sensitive fields') }}</label>
           <label class="block text-sm"><span class="mb-1 block">{{ tx('保存天数', 'Retention (days)') }}</span><input v-model.number="draft.retention_days" class="input w-28" type="number" min="1" max="365" required :disabled="!runtime" /></label>
-          <label class="block text-sm"><span class="mb-1 block">{{ tx('单侧正文上限', 'Limit per request / reply') }}</span><select v-model.number="draft.max_body_bytes" class="input w-36" :disabled="!runtime"><option :value="65536">64 KiB</option><option :value="262144">256 KiB</option><option :value="1048576">1 MiB</option><option :value="2097152">2 MiB</option></select></label>
+          <label class="block text-sm">
+            <span class="mb-1 block">{{ tx('单侧正文上限', 'Limit per request / reply') }}</span>
+            <select v-model.number="draft.max_body_bytes" class="input w-36" :disabled="!runtime">
+              <option :value="65536">64 KiB</option>
+              <option :value="262144">256 KiB</option>
+              <option :value="1048576">1 MiB</option>
+              <option :value="2097152">2 MiB</option>
+              <option :value="8388608">8 MiB</option>
+            </select>
+          </label>
           <button class="btn btn-primary" type="submit" :disabled="saving || !runtime">{{ saving ? tx('保存中…', 'Saving…') : tx('保存设置', 'Save settings') }}</button>
         </form>
         <p v-if="!draft.redact_sensitive" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ tx('脱敏关闭：请求/回复正文中的密码、密钥等字段将按原值保存。仅对之后的请求生效，历史记录不变。', 'Redaction disabled: password and credential fields in future request/reply bodies are stored as supplied. Existing records are unchanged.') }}</p>

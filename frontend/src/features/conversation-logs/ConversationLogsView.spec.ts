@@ -69,12 +69,13 @@ describe('conversation log admin view', () => {
     expect(messages[0].text()).toContain('First input')
     expect(messages[1].text()).toContain('Second input')
   })
-  it('requires an explicit save to enable capture', async () => {
+  it('requires an explicit save to enable capture at 8 MiB', async () => {
     const wrapper = render(); await flushPromises()
     await wrapper.get('[data-test="capture-enabled"]').setValue(true)
+    await wrapper.get('form select').setValue('8388608')
     expect(conversationAPI.save).not.toHaveBeenCalled()
     await wrapper.findAll('form')[0].trigger('submit'); await flushPromises()
-    expect(conversationAPI.save).toHaveBeenCalledWith({ enabled: true, retention_days: 7, max_body_bytes: 1048576, redact_sensitive: true })
+    expect(conversationAPI.save).toHaveBeenCalledWith({ enabled: true, retention_days: 7, max_body_bytes: 8388608, redact_sensitive: true })
   })
   it('saves the explicit redaction choice only after submitting', async () => {
     const wrapper = render(); await flushPromises()

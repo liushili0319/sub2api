@@ -106,6 +106,35 @@ func TestSSEIsDeliveredBeforeHandlerFinishes(t *testing.T) {
 	unblock()
 }
 
+func TestCaptureLargeResponsesRequestAndSSEEvent(t *testing.T) {
+	r := fixture(true, 8<<20)
+	engine := gin.New()
+	engine.Use(r.Middleware(authenticated))
+
+	const requestPrefix = `{"input":[{"role":"assistant","content":"`
+	const requestSuffix = `"},{"role":"user","content":"latest question"}],"stream":true}`
+	request := requestPrefix + strings.Repeat("x", (8<<20)-len(requestPrefix)-len(requestSuffix)) + requestSuffix
+	reply := strings.Repeat("y", 3<<20)
+	wire := "data: {\"delta\":\"" + reply + "\",\"type\":\"response.output_text.delta\"}\n\ndata: [DONE]\n\n"
+
+	engine.POST("/v1/responses", func(c *gin.Context) {
+		_, _ = io.Copy(io.Discard, c.Request.Body)
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString(wire)
+	})
+	out := httptest.NewRecorder()
+	engine.ServeHTTP(out, httptest.NewRequest("POST", "/v1/responses", strings.NewReader(request)))
+
+	rec := <-r.queue
+	if rec.RequestTruncated || rec.RequestBytes != int64(len(request)) || rec.Prompt != "latest question" {
+		t.Fatal("large request lost its latest user prompt")
+	}
+	if rec.ResponseTruncated || rec.Answer != reply || rec.Outcome != "completed" || rec.ResponseBody != wire {
+		t.Fatalf("large SSE capture: truncated=%v answer bytes=%d body bytes=%d outcome=%s",
+			rec.ResponseTruncated, len(rec.Answer), len(rec.ResponseBody), rec.Outcome)
+	}
+}
+
 func TestDisabledUnauthenticatedAndUnsupportedRequestsAreNotSaved(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -245,8 +274,11 @@ func TestConfigValidationAndFilters(t *testing.T) {
 	if (Config{RetentionDays: 0, MaxBodyBytes: 1048576}).validate() == nil {
 		t.Fatal("invalid retention accepted")
 	}
-	if (Config{RetentionDays: 7, MaxBodyBytes: 1 << 30}).validate() == nil {
-		t.Fatal("unbounded capture accepted")
+	if err := (Config{RetentionDays: 7, MaxBodyBytes: 8 << 20}).validate(); err != nil {
+		t.Fatalf("8 MiB capture rejected: %v", err)
+	}
+	if (Config{RetentionDays: 7, MaxBodyBytes: 8<<20 + 1}).validate() == nil {
+		t.Fatal("capture limit above 8 MiB accepted")
 	}
 	w, args := where(Filters{UserID: 7, Model: "' OR TRUE --", Search: "secret", Outcome: "completed"})
 	if len(args) != 4 || strings.Contains(w, "' OR TRUE --") {

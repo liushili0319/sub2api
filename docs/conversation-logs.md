@@ -15,7 +15,7 @@ that was not captured.
    consent requirements **before** enabling capture.
 4. Set retention and the per-side capture limit, enable capture, and explicitly
    save. The installation default is **disabled**, seven days, and 1 MiB each for
-   the request and response. The API accepts 1–365 days and 16 KiB–2 MiB per side.
+   the request and response. The API accepts 1–365 days and 16 KiB–8 MiB per side.
 5. Send a request through a supported endpoint. Search by text/request ID, user
    ID, model, outcome, or time range. Open a record to inspect context, export a
    JSON copy, or permanently delete that record.
@@ -89,7 +89,8 @@ Configuration is persisted in the singleton `conversation_log_config` row and
 records in `conversation_logs`; no Redis content store or billing-table changes
 are introduced. Migrations `248_conversation_logs.sql` and
 `249_conversation_log_redaction.sql` are additive. Existing records are marked
-redacted by the new column's default. Removing the
+redacted by the new column's default. Migration `253_conversation_log_capture_limit.sql`
+allows administrators to select 8 MiB per side after upgrading. Removing the
 feature from a deployment does not automatically delete retained content.
 
 Configuration changes update the serving process's atomic snapshot. **Multiple

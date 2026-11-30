@@ -221,7 +221,7 @@ func sanitizeResponse(b []byte, stream, mask bool) string {
 
 func sseData(b []byte) []string {
 	scanner := bufio.NewScanner(bytes.NewReader(b))
-	scanner.Buffer(make([]byte, 4096), 2<<20+4096)
+	scanner.Buffer(make([]byte, 4096), maxCaptureBodyBytes+4096)
 	events := []string{}
 	lines := []string{}
 	flush := func() {

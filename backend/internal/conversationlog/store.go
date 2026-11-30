@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const maxCaptureBodyBytes = 8 << 20
+
 type Config struct {
 	Enabled         bool `json:"enabled"`
 	RetentionDays   int  `json:"retention_days"`
@@ -25,8 +27,8 @@ func (c Config) validate() error {
 	if c.RetentionDays < 1 || c.RetentionDays > 365 {
 		return fmt.Errorf("retention_days must be between 1 and 365")
 	}
-	if c.MaxBodyBytes < 16384 || c.MaxBodyBytes > 2<<20 {
-		return fmt.Errorf("max_body_bytes must be between 16384 and 2097152")
+	if c.MaxBodyBytes < 16384 || c.MaxBodyBytes > maxCaptureBodyBytes {
+		return fmt.Errorf("max_body_bytes must be between 16384 and %d", maxCaptureBodyBytes)
 	}
 	return nil
 }
