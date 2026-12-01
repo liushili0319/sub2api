@@ -1,15 +1,26 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { searchUsers } from '@/api/admin/usage'
 import ConversationLogsView from './ConversationLogsView.vue'
 import { conversationAPI } from './api'
 
 vi.mock('./api', () => ({ conversationAPI: { config: vi.fn(), save: vi.fn(), list: vi.fn(), detail: vi.fn(), remove: vi.fn() } }))
-vi.mock('vue-i18n', async (importOriginal) => ({ ...await importOriginal<typeof import('vue-i18n')>(), useI18n: () => ({ locale: { value: 'zh-CN' } }) }))
+vi.mock(import('@/api/admin/usage'), async (importOriginal) => ({
+  ...await importOriginal(),
+  searchUsers: vi.fn(),
+}))
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...await importOriginal<typeof import('vue-i18n')>(),
+  useI18n: () => ({ locale: { value: 'zh-CN' }, t: (key: string) => key }),
+}))
+
+enableAutoUnmount(afterEach)
+afterEach(() => vi.useRealTimers())
 const record = { id: 1, request_id: 'test-request', user_id: 7, api_key_id: 9, user_label: 'test@example.test', key_name: 'test-key', created_at: '2026-10-24T13:00:00Z', endpoint: '/v1/chat/completions', model: 'mock-chat', stream: true, status_code: 200, outcome: 'completed', duration_ms: 100, prompt: '<script>alert(1)</script>', answer: 'model reply', request_truncated: false, response_truncated: false, request_body: '{"messages":[]}', response_body: 'data: [DONE]', tool_calls: [], request_bytes: 128, response_bytes: 64, redacted: true }
 const runtime = { config: { enabled: false, retention_days: 7, max_body_bytes: 1048576, redact_sensitive: true }, dropped_records: 0, failed_writes: 0, saved_records: 0, queue_depth: 0, websocket_capture: false }
 
 function render() {
-  return mount(ConversationLogsView, { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' } } } })
+  return mount(ConversationLogsView, { global: { stubs: { Teleport: true, AppLayout: { template: '<div><slot /></div>' }, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' } } } })
 }
 describe('conversation log admin view', () => {
   beforeEach(() => {
@@ -27,6 +38,78 @@ describe('conversation log admin view', () => {
     expect(conversationAPI.detail).toHaveBeenCalledWith(1)
     expect(wrapper.text()).toContain('完整请求上下文')
     expect(wrapper.text()).toContain('model reply')
+  })
+  it('distinguishes users with the same name and applies or clears the selected account filter', async () => {
+    vi.useFakeTimers()
+    vi.mocked(searchUsers).mockResolvedValue([
+      { id: 7, username: 'Alice', email: 'alice@example.test', deleted: false },
+      { id: 9, username: 'Alice', email: 'alice2@example.test', deleted: true },
+    ])
+    vi.mocked(conversationAPI.list).mockResolvedValue({ items: [record], total: 25, page: 1, page_size: 20 })
+    const wrapper = render()
+    await flushPromises()
+
+    await wrapper.findAll('button').find((button) => button.text() === '下一页')!.trigger('click')
+    await flushPromises()
+    expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 2, page_size: 20 })
+    await wrapper.get('input[placeholder="搜索问题或回答"]').setValue('example prompt')
+
+    const userFilter = wrapper.get('#conversation-user-filter')
+    await userFilter.trigger('click')
+    await wrapper.get('input[placeholder="输入用户名或邮箱"]').setValue(' Alice ')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(searchUsers).toHaveBeenCalledWith('Alice')
+    const options = wrapper.findAll('[role="option"]')
+    expect(options.map((option) => option.text())).toEqual([
+      'Alice · alice@example.test',
+      'Alice · alice2@example.test (已删除)',
+    ])
+
+    await options[1].trigger('click')
+    await flushPromises()
+    expect(userFilter.text()).toContain('Alice · alice2@example.test')
+    expect(userFilter.attributes('aria-label')).toContain('Alice · alice2@example.test')
+    expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt', user_id: 9 })
+
+    await userFilter.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('[role="option"]').text()).toBe('全部用户')
+    await wrapper.get('[role="combobox"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(userFilter.text()).toContain('全部用户')
+    expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt' })
+  })
+  it('invalidates the previous search as soon as the keyword changes or the dropdown closes', async () => {
+    vi.useFakeTimers()
+    vi.mocked(searchUsers).mockResolvedValueOnce([
+      { id: 7, username: 'Alice', email: 'alice@example.test', deleted: false },
+    ])
+    const wrapper = render()
+    await flushPromises()
+    const userFilter = wrapper.get('#conversation-user-filter')
+    await userFilter.trigger('click')
+    const userSearch = wrapper.get('[role="combobox"]')
+    await userSearch.setValue('Alice')
+    await vi.advanceTimersByTimeAsync(300)
+    await userSearch.trigger('keydown', { key: 'ArrowDown' })
+    const activeUser = wrapper.get('[role="option"]')
+    expect(wrapper.get('[role="combobox"]').element.getAttribute('aria-activedescendant')).toBe(activeUser.attributes('id'))
+
+    await userSearch.trigger('keydown', { key: 'Escape' })
+    await userFilter.trigger('click')
+    expect(wrapper.find('[role="option"]').exists()).toBe(false)
+
+    vi.mocked(searchUsers).mockResolvedValueOnce([
+      { id: 7, username: 'Alice', email: 'alice@example.test', deleted: false },
+    ])
+    const reopenedSearch = wrapper.get('[role="combobox"]')
+    await reopenedSearch.setValue('Alice')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.get('[role="option"]').text()).toContain('Alice')
+
+    await reopenedSearch.setValue('Bob')
+    await reopenedSearch.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.find('[role="option"]').exists()).toBe(false)
+    expect(conversationAPI.list).toHaveBeenCalledTimes(1)
   })
   it('shows user messages in request order without assistant messages', async () => {
     vi.mocked(conversationAPI.detail).mockResolvedValue({ ...record, request_body: JSON.stringify({ messages: [

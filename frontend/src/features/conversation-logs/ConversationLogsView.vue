@@ -47,7 +47,27 @@
       <section class="card overflow-hidden">
         <form class="flex flex-wrap items-end gap-3 border-b border-gray-100 p-5 dark:border-dark-700" @submit.prevent="search">
           <label class="block flex-1 text-xs"><span class="mb-1 block">{{ tx('内容 / 请求 ID', 'Content / request ID') }}</span><input v-model="filters.q" class="input w-full min-w-48" maxlength="256" :placeholder="tx('搜索问题或回答', 'Search prompt or reply')" /></label>
-          <label class="block text-xs"><span class="mb-1 block">{{ tx('用户 ID', 'User ID') }}</span><input v-model="filters.user_id" class="input w-24" type="number" min="1" /></label>
+          <div class="w-full text-xs sm:w-60">
+            <label for="conversation-user-filter" class="mb-1 block">{{ tx('用户', 'User') }}</label>
+            <Select
+              id="conversation-user-filter"
+              :aria-label="tx(`用户：${selectedUserLabel}`, `User: ${selectedUserLabel}`)"
+              :model-value="selectedUser?.value ?? null"
+              :options="availableUserOptions"
+              :search-placeholder="tx('输入用户名或邮箱', 'Enter a username or email')"
+              :empty-text="userSearchEmptyText"
+              :loading="userSearchState === 'loading'"
+              clearable
+              remote
+              @search-input="resetUserSearch"
+              @search="searchUsersByKeyword"
+              @change="selectUser"
+            >
+              <template #selected>
+                <span :title="selectedUser?.label">{{ selectedUserLabel }}</span>
+              </template>
+            </Select>
+          </div>
           <label class="block text-xs"><span class="mb-1 block">{{ tx('模型', 'Model') }}</span><input v-model="filters.model" class="input w-36" maxlength="256" /></label>
           <label class="block text-xs"><span class="mb-1 block">{{ tx('状态', 'Outcome') }}</span><select v-model="filters.outcome" class="input w-32"><option value="">{{ tx('全部', 'All') }}</option><option v-for="s in outcomes" :key="s" :value="s">{{ outcomeLabel(s) }}</option></select></label>
           <label class="block text-xs"><span class="mb-1 block">{{ tx('开始时间', 'From') }}</span><input v-model="filters.from" class="input" type="datetime-local" /></label>
@@ -102,8 +122,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { searchUsers } from '@/api/admin/usage'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import { conversationAPI, type CaptureConfig, type CaptureRuntime, type ConversationRecord } from './api'
 
 const { locale } = useI18n()
@@ -115,7 +137,23 @@ const total = ref(0), page = ref(1)
 const pages = computed(() => Math.max(1, Math.ceil(total.value / 20)))
 const loading = ref(false), saving = ref(false), deleting = ref(false)
 const error = ref(''), notice = ref('')
-const filters = ref({ q: '', user_id: '', model: '', outcome: '', from: '', until: '' })
+const filters = ref({ q: '', model: '', outcome: '', from: '', until: '' })
+const selectedUser = ref<SelectOption | null>(null)
+const allUsersLabel = computed(() => tx('全部用户', 'All users'))
+const selectedUserLabel = computed(() => selectedUser.value?.label ?? allUsersLabel.value)
+const userOptions = ref<SelectOption[]>([])
+const userSearchState = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
+const availableUserOptions = computed(() =>
+  selectedUser.value && userSearchState.value === 'idle'
+    ? [{ value: null, label: allUsersLabel.value }]
+    : userOptions.value,
+)
+const userSearchEmptyText = computed(() => {
+  if (userSearchState.value === 'error') return tx('搜索用户失败，请重试。', 'User search failed. Please try again.')
+  if (userSearchState.value === 'done') return tx('未找到匹配用户', 'No matching users')
+  return tx('按用户名或邮箱搜索用户', 'Find users by username or email')
+})
+let userSearchGeneration = 0
 const outcomes = ['completed', 'failed', 'interrupted', 'incomplete', 'capture_truncated']
 const showDetail = ref(false), detailLoading = ref(false), showDelete = ref(false)
 const detail = ref<ConversationRecord | null>(null)
@@ -156,11 +194,45 @@ function outcomeLabel(v: string) {
   const labels: Record<string, string> = { completed: tx('完成', 'Completed'), failed: tx('失败', 'Failed'), interrupted: tx('中断', 'Interrupted'), incomplete: tx('未完整结束', 'Incomplete'), capture_truncated: tx('采集截断', 'Capture truncated') }
   return labels[v] || v
 }
+function resetUserSearch(keyword: string) {
+  userSearchGeneration++
+  userOptions.value = []
+  userSearchState.value = keyword ? 'loading' : 'idle'
+}
+async function searchUsersByKeyword(keyword: string) {
+  if (!keyword) return
+  const generation = userSearchGeneration
+
+  try {
+    const users = await searchUsers(keyword)
+    if (generation !== userSearchGeneration) return
+
+    userOptions.value = users
+      .sort((a, b) => Number(a.deleted) - Number(b.deleted))
+      .map((user) => {
+        const username = user.username?.trim()
+        const label = username ? `${username} · ${user.email}` : user.email
+        return {
+          value: user.id,
+          label: user.deleted ? `${label} (${tx('已删除', 'Deleted')})` : label,
+        }
+      })
+    userSearchState.value = 'done'
+  } catch {
+    if (generation === userSearchGeneration) userSearchState.value = 'error'
+  }
+}
+function selectUser(value: SelectOption['value'], option: SelectOption | null) {
+  selectedUser.value = value === null ? null : option
+  resetUserSearch('')
+  void search()
+}
 async function load() {
   const generation = ++loadGeneration
   loading.value = true
   try {
     const params: Record<string, unknown> = { page: page.value, page_size: 20 }
+    if (selectedUser.value) params.user_id = selectedUser.value.value
     for (const [k, v] of Object.entries(filters.value)) if (v) params[k] = k === 'from' || k === 'until' ? new Date(v).toISOString() : v
     const result = await conversationAPI.list(params)
     if (generation !== loadGeneration) return

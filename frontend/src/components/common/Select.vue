@@ -54,7 +54,7 @@
           class="select-dropdown-portal"
           :class="[instanceId]"
           :style="dropdownStyle"
-          role="listbox"
+          :role="isSearchable ? undefined : 'listbox'"
           tabindex="-1"
           @click.stop
           @mousedown.stop
@@ -69,16 +69,27 @@
               type="text"
               :placeholder="searchPlaceholderText"
               :aria-label="searchPlaceholderText"
+              role="combobox"
+              aria-expanded="true"
+              aria-autocomplete="list"
+              :aria-controls="`${instanceId}-options`"
+              :aria-activedescendant="focusedIndex >= 0 ? `${instanceId}-option-${focusedIndex}` : undefined"
               class="select-search-input"
               @click.stop
             />
           </div>
 
           <!-- Options list -->
-          <div class="select-options" ref="optionsListRef">
+          <div
+            :id="`${instanceId}-options`"
+            class="select-options"
+            ref="optionsListRef"
+            :role="isSearchable ? 'listbox' : undefined"
+          >
             <div
               v-for="(option, index) in filteredOptions"
               :key="`${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
+              :id="`${instanceId}-option-${index}`"
               role="option"
               :aria-selected="isSelected(option)"
               :aria-disabled="isOptionDisabled(option)"
@@ -165,6 +176,7 @@ interface Emits {
   (e: 'update:modelValue', value: string | number | boolean | null): void
   (e: 'change', value: string | number | boolean | null, option: SelectOption | null): void
   (e: 'search', query: string): void
+  (e: 'search-input', query: string): void
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -403,6 +415,7 @@ watch(isOpen, (open) => {
     window.addEventListener('resize', calculateDropdownPosition)
   } else {
     searchQuery.value = ''
+    if (props.remote) emit('search-input', '')
     focusedIndex.value = -1
     // 关闭时取消仍在排队的远程搜索（避免关闭后尾随 emit 一次 search(''))。
     if (remoteSearchTimer) {
@@ -418,11 +431,13 @@ watch(isOpen, (open) => {
 watch(searchQuery, (query) => {
   if (!props.remote || !isOpen.value) return
   if (remoteSearchTimer) clearTimeout(remoteSearchTimer)
+  const keyword = query.trim()
+  emit('search-input', keyword)
   remoteSearchTimer = setTimeout(() => {
     remoteSearchTimer = null
-    emit('search', query.trim())
+    emit('search', keyword)
   }, REMOTE_SEARCH_DEBOUNCE_MS)
-})
+}, { flush: 'sync' })
 
 const selectOption = (option: any) => {
   const value = getOptionValue(option) ?? null
