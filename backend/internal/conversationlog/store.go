@@ -169,7 +169,7 @@ func scanRecord(row interface{ Scan(...any) error }) (Record, error) {
 }
 
 type Filters struct {
-	UserID                 int64
+	UserID, APIKeyID       int64
 	Model, Outcome, Search string
 	From, Until            *time.Time
 }
@@ -179,6 +179,9 @@ func where(f Filters) (string, []any) {
 	add := func(expr string, v any) { args = append(args, v); parts = append(parts, fmt.Sprintf(expr, len(args))) }
 	if f.UserID > 0 {
 		add("user_id=$%d", f.UserID)
+	}
+	if f.APIKeyID > 0 {
+		add("api_key_id=$%d", f.APIKeyID)
 	}
 	if f.Model != "" {
 		add("model=$%d", f.Model)

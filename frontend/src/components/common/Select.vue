@@ -387,6 +387,12 @@ const toggle = () => {
   isOpen.value = !isOpen.value
 }
 
+function close() {
+  isOpen.value = false
+}
+
+defineExpose({ close })
+
 watch(() => props.disabled, (disabled) => {
   if (disabled) isOpen.value = false
 })
@@ -451,6 +457,7 @@ const clearSelection = () => {
   if (props.disabled) return
   emit('update:modelValue', null)
   emit('change', null, null)
+  if (props.remote) close()
 }
 
 // Keyboards

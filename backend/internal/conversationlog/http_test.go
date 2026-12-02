@@ -82,3 +82,31 @@ func TestListReadsBinaryPreviewsAndOmitsBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestListFiltersByUserAndAPIKey(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := fixture(false, 1<<20)
+	r.db = db
+	condition := "WHERE TRUE AND user_id=$1 AND api_key_id=$2"
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*) FROM conversation_logs "+condition)).
+		WithArgs(int64(7), int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(condition+" ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4")).
+		WithArgs(int64(7), int64(9), 20, 0).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	engine := gin.New()
+	r.RegisterAdmin(engine.Group("/api/v1/admin"))
+	out := httptest.NewRecorder()
+	engine.ServeHTTP(out, httptest.NewRequest("GET", "/api/v1/admin/conversation-logs?user_id=7&api_key_id=9", nil))
+	if out.Code != 200 {
+		t.Fatalf("list failed: %d %s", out.Code, out.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

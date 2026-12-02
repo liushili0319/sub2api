@@ -58,12 +58,17 @@ func parseFilters(c *gin.Context) (Filters, error) {
 	if len(f.Model) > 256 || len(f.Search) > 256 {
 		return f, fmt.Errorf("model and search must be at most 256 bytes")
 	}
-	if s := c.Query("user_id"); s != "" {
-		id, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || id <= 0 {
-			return f, fmt.Errorf("invalid user_id")
+	for _, item := range []struct {
+		key string
+		dst *int64
+	}{{"user_id", &f.UserID}, {"api_key_id", &f.APIKeyID}} {
+		if s := c.Query(item.key); s != "" {
+			id, err := strconv.ParseInt(s, 10, 64)
+			if err != nil || id <= 0 {
+				return f, fmt.Errorf("invalid %s", item.key)
+			}
+			*item.dst = id
 		}
-		f.UserID = id
 	}
 	if f.Outcome != "" {
 		switch f.Outcome {

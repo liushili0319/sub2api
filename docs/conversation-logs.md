@@ -17,8 +17,9 @@ that was not captured.
    save. The installation default is **disabled**, seven days, and 1 MiB each for
    the request and response. The API accepts 1–365 days and 16 KiB–8 MiB per side.
 5. Send a request through a supported endpoint. Search by text/request ID, user,
-   model, outcome, or time range. Find a user by username or email. Open a record
-   to inspect context, export a JSON copy, or permanently delete that record.
+   API key name, model, outcome, or time range. Find a user by username or email.
+   Search by API key name and select a key to filter its requests. Open a record
+   to inspect context, export a JSON copy, or permanently delete it.
 
 The **Redact sensitive fields** checkbox controls credential-field masking in
 future saved request/reply bodies and tool calls. It defaults to enabled. Disable

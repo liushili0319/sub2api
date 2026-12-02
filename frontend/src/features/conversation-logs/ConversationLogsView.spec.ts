@@ -1,12 +1,13 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { searchUsers } from '@/api/admin/usage'
+import { searchApiKeys, searchUsers } from '@/api/admin/usage'
 import ConversationLogsView from './ConversationLogsView.vue'
 import { conversationAPI } from './api'
 
 vi.mock('./api', () => ({ conversationAPI: { config: vi.fn(), save: vi.fn(), list: vi.fn(), detail: vi.fn(), remove: vi.fn() } }))
 vi.mock(import('@/api/admin/usage'), async (importOriginal) => ({
   ...await importOriginal(),
+  searchApiKeys: vi.fn(),
   searchUsers: vi.fn(),
 }))
 vi.mock('vue-i18n', async (importOriginal) => ({
@@ -22,6 +23,14 @@ const runtime = { config: { enabled: false, retention_days: 7, max_body_bytes: 1
 function render() {
   return mount(ConversationLogsView, { global: { stubs: { Teleport: true, AppLayout: { template: '<div><slot /></div>' }, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' } } } })
 }
+
+async function selectBySearch(wrapper: ReturnType<typeof render>, trigger: string, keyword: string) {
+  await wrapper.get(trigger).trigger('click')
+  await wrapper.get('[role="combobox"]').setValue(keyword)
+  await vi.advanceTimersByTimeAsync(300)
+  await wrapper.get('[role="option"]').trigger('click')
+}
+
 describe('conversation log admin view', () => {
   beforeEach(() => {
     vi.resetAllMocks()
@@ -39,11 +48,15 @@ describe('conversation log admin view', () => {
     expect(wrapper.text()).toContain('完整请求上下文')
     expect(wrapper.text()).toContain('model reply')
   })
-  it('distinguishes users with the same name and applies or clears the selected account filter', async () => {
+  it('combines the selected user and API key filters and clears each independently', async () => {
     vi.useFakeTimers()
     vi.mocked(searchUsers).mockResolvedValue([
       { id: 7, username: 'Alice', email: 'alice@example.test', deleted: false },
       { id: 9, username: 'Alice', email: 'alice2@example.test', deleted: true },
+    ])
+    vi.mocked(searchApiKeys).mockResolvedValue([
+      { id: 24, name: 'Build', user_id: 9 },
+      { id: 25, name: 'Build', user_id: 9 },
     ])
     vi.mocked(conversationAPI.list).mockResolvedValue({ items: [record], total: 25, page: 1, page_size: 20 })
     const wrapper = render()
@@ -71,13 +84,96 @@ describe('conversation log admin view', () => {
     expect(userFilter.attributes('aria-label')).toContain('Alice · alice2@example.test')
     expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt', user_id: 9 })
 
+    const keyFilter = wrapper.get('#conversation-key-filter')
+    await keyFilter.trigger('click')
+    await wrapper.get('input[placeholder="输入密钥名称"]').setValue(' Bui ')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(searchApiKeys).toHaveBeenCalledWith(9, 'Bui')
+    expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt', user_id: 9 })
+    const keys = wrapper.findAll('[role="option"]')
+    expect(keys.map((key) => key.text())).toEqual(['Build · #24', 'Build · #25'])
+    await keys[1].trigger('click')
+    await flushPromises()
+    expect(keyFilter.text()).toContain('Build · #25')
+    expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt', user_id: 9, api_key_id: 25 })
+
     await userFilter.trigger('keydown', { key: 'ArrowDown' })
     expect(wrapper.get('[role="option"]').text()).toBe('全部用户')
     await wrapper.get('[role="combobox"]').trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(userFilter.text()).toContain('全部用户')
+    expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt', api_key_id: 25 })
+
+    await keyFilter.get('[aria-label="Clear selection"]').trigger('click')
+    await flushPromises()
     expect(conversationAPI.list).toHaveBeenLastCalledWith({ page: 1, page_size: 20, q: 'example prompt' })
   })
+  it('closes the key search on user clear and ignores a late result from that user', async () => {
+    vi.useFakeTimers()
+    vi.mocked(searchUsers).mockResolvedValue([{ id: 7, username: 'Alice', email: 'alice@example.test', deleted: false }])
+    vi.mocked(searchApiKeys)
+      .mockResolvedValueOnce([{ id: 25, name: 'Build', user_id: 7 }])
+      .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve([
+        { id: 26, name: 'Old scope', user_id: 7 },
+      ]), 700)))
+      .mockResolvedValueOnce([{ id: 27, name: 'Global', user_id: 8 }])
+    const wrapper = render()
+    await flushPromises()
+    await selectBySearch(wrapper, '#conversation-user-filter', 'Alice')
+    await selectBySearch(wrapper, '#conversation-key-filter', 'Build')
+
+    const keyFilter = wrapper.get('#conversation-key-filter')
+    await keyFilter.trigger('click')
+    await wrapper.get('[role="combobox"]').setValue('Old')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(searchApiKeys).toHaveBeenLastCalledWith(7, 'Old')
+    vi.mocked(conversationAPI.list).mockClear()
+    await wrapper.get('#conversation-user-filter [aria-label="Clear selection"]').trigger('click')
+    expect(keyFilter.attributes('aria-expanded')).toBe('false')
+    expect(keyFilter.text()).toContain('Build · #25')
+    expect(conversationAPI.list).toHaveBeenCalledTimes(1)
+    expect(conversationAPI.list).toHaveBeenCalledWith({ page: 1, page_size: 20, api_key_id: 25 })
+
+    await keyFilter.trigger('click')
+    const input = wrapper.get<HTMLInputElement>('[role="combobox"]')
+    expect(input.element.value).toBe('')
+    expect(wrapper.get('[role="option"]').text()).toBe('全部密钥')
+    await input.setValue('Global')
+    await vi.advanceTimersByTimeAsync(700)
+    expect(searchApiKeys).toHaveBeenLastCalledWith(undefined, 'Global')
+    expect(wrapper.get('[role="option"]').text()).toBe('Global · #27')
+  })
+
+  it('closes the open key picker on clear, cancels its queued search and reloads with the other filters', async () => {
+    vi.useFakeTimers()
+    vi.mocked(searchApiKeys).mockResolvedValueOnce([{ id: 25, name: 'Build', user_id: 7 }])
+      .mockResolvedValueOnce([{ id: 26, name: 'Backup', user_id: 7 }])
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('input[placeholder="搜索问题或回答"]').setValue('test prompt')
+    await selectBySearch(wrapper, '#conversation-key-filter', 'Build')
+
+    const keyFilter = wrapper.get('#conversation-key-filter')
+    await keyFilter.trigger('click')
+    const input = wrapper.get('[role="combobox"]')
+    await input.setValue('Back')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.get('[role="option"]').text()).toBe('Backup · #26')
+    await input.setValue('Backup')
+    vi.mocked(conversationAPI.list).mockClear()
+    await keyFilter.get('[aria-label="Clear selection"]').trigger('click')
+    expect(keyFilter.attributes('aria-expanded')).toBe('false')
+    expect(keyFilter.text()).toBe('全部密钥')
+    expect(conversationAPI.list).toHaveBeenCalledTimes(1)
+    expect(conversationAPI.list).toHaveBeenCalledWith({ page: 1, page_size: 20, q: 'test prompt' })
+
+    await keyFilter.trigger('click')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.get<HTMLInputElement>('[role="combobox"]').element.value).toBe('')
+    expect(wrapper.find('[role="option"]').exists()).toBe(false)
+    expect(searchApiKeys).toHaveBeenCalledTimes(2)
+  })
+
   it('invalidates the previous search as soon as the keyword changes or the dropdown closes', async () => {
     vi.useFakeTimers()
     vi.mocked(searchUsers).mockResolvedValueOnce([

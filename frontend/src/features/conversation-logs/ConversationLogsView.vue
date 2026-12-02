@@ -51,20 +51,42 @@
             <label for="conversation-user-filter" class="mb-1 block">{{ tx('用户', 'User') }}</label>
             <Select
               id="conversation-user-filter"
-              :aria-label="tx(`用户：${selectedUserLabel}`, `User: ${selectedUserLabel}`)"
-              :model-value="selectedUser?.value ?? null"
-              :options="availableUserOptions"
+              :aria-label="tx(`用户：${userFilter.label}`, `User: ${userFilter.label}`)"
+              :model-value="userFilter.selected?.value ?? null"
+              :options="userFilter.options"
               :search-placeholder="tx('输入用户名或邮箱', 'Enter a username or email')"
-              :empty-text="userSearchEmptyText"
-              :loading="userSearchState === 'loading'"
+              :empty-text="userFilter.emptyText"
+              :loading="userFilter.loading"
               clearable
               remote
-              @search-input="resetUserSearch"
-              @search="searchUsersByKeyword"
-              @change="selectUser"
+              @search-input="userFilter.reset"
+              @search="userFilter.lookup"
+              @change="userFilter.select"
             >
               <template #selected>
-                <span :title="selectedUser?.label">{{ selectedUserLabel }}</span>
+                <span :title="userFilter.selected?.label">{{ userFilter.label }}</span>
+              </template>
+            </Select>
+          </div>
+          <div class="w-full text-xs sm:w-52">
+            <label for="conversation-key-filter" class="mb-1 block">{{ tx('密钥名称', 'API key name') }}</label>
+            <Select
+              id="conversation-key-filter"
+              ref="keyPicker"
+              :aria-label="tx(`密钥名称：${keyFilter.label}`, `API key name: ${keyFilter.label}`)"
+              :model-value="keyFilter.selected?.value ?? null"
+              :options="keyFilter.options"
+              :search-placeholder="tx('输入密钥名称', 'Enter an API key name')"
+              :empty-text="keyFilter.emptyText"
+              :loading="keyFilter.loading"
+              clearable
+              remote
+              @search-input="keyFilter.reset"
+              @search="keyFilter.lookup"
+              @change="keyFilter.select"
+            >
+              <template #selected>
+                <span :title="keyFilter.selected?.label">{{ keyFilter.label }}</span>
               </template>
             </Select>
           </div>
@@ -120,9 +142,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { searchUsers } from '@/api/admin/usage'
+import { searchApiKeys, searchUsers } from '@/api/admin/usage'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -138,22 +160,34 @@ const pages = computed(() => Math.max(1, Math.ceil(total.value / 20)))
 const loading = ref(false), saving = ref(false), deleting = ref(false)
 const error = ref(''), notice = ref('')
 const filters = ref({ q: '', model: '', outcome: '', from: '', until: '' })
-const selectedUser = ref<SelectOption | null>(null)
-const allUsersLabel = computed(() => tx('全部用户', 'All users'))
-const selectedUserLabel = computed(() => selectedUser.value?.label ?? allUsersLabel.value)
-const userOptions = ref<SelectOption[]>([])
-const userSearchState = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
-const availableUserOptions = computed(() =>
-  selectedUser.value && userSearchState.value === 'idle'
-    ? [{ value: null, label: allUsersLabel.value }]
-    : userOptions.value,
+const userFilter = useLogFilter(
+  () => ({
+    all: tx('全部用户', 'All users'),
+    hint: tx('按用户名或邮箱搜索用户', 'Find users by username or email'),
+    empty: tx('未找到匹配用户', 'No matching users'),
+    error: tx('搜索用户失败，请重试。', 'User search failed. Please try again.'),
+  }),
+  async (keyword) => (await searchUsers(keyword))
+    .sort((a, b) => Number(a.deleted) - Number(b.deleted))
+    .map((user) => {
+      const username = user.username?.trim()
+      const label = username ? `${username} · ${user.email}` : user.email
+      return { value: user.id, label: user.deleted ? `${label} (${tx('已删除', 'Deleted')})` : label }
+    }),
 )
-const userSearchEmptyText = computed(() => {
-  if (userSearchState.value === 'error') return tx('搜索用户失败，请重试。', 'User search failed. Please try again.')
-  if (userSearchState.value === 'done') return tx('未找到匹配用户', 'No matching users')
-  return tx('按用户名或邮箱搜索用户', 'Find users by username or email')
-})
-let userSearchGeneration = 0
+const keyFilter = useLogFilter(
+  () => ({
+    all: tx('全部密钥', 'All API keys'),
+    hint: tx('按名称搜索密钥', 'Find API keys by name'),
+    empty: tx('未找到匹配密钥', 'No matching API keys'),
+    error: tx('搜索密钥失败，请重试。', 'API key search failed. Please try again.'),
+  }),
+  async (keyword) => (await searchApiKeys(userFilter.selected?.value, keyword))
+    .map((key) => ({ value: key.id, label: `${key.name} · #${key.id}` })),
+)
+const keyPicker = useTemplateRef<InstanceType<typeof Select>>('keyPicker')
+watch(() => userFilter.selected?.value, () => keyPicker.value?.close())
+
 const outcomes = ['completed', 'failed', 'interrupted', 'incomplete', 'capture_truncated']
 const showDetail = ref(false), detailLoading = ref(false), showDelete = ref(false)
 const detail = ref<ConversationRecord | null>(null)
@@ -194,45 +228,64 @@ function outcomeLabel(v: string) {
   const labels: Record<string, string> = { completed: tx('完成', 'Completed'), failed: tx('失败', 'Failed'), interrupted: tx('中断', 'Interrupted'), incomplete: tx('未完整结束', 'Incomplete'), capture_truncated: tx('采集截断', 'Capture truncated') }
   return labels[v] || v
 }
-function resetUserSearch(keyword: string) {
-  userSearchGeneration++
-  userOptions.value = []
-  userSearchState.value = keyword ? 'loading' : 'idle'
-}
-async function searchUsersByKeyword(keyword: string) {
-  if (!keyword) return
-  const generation = userSearchGeneration
+function useLogFilter(
+  labels: () => { all: string; hint: string; empty: string; error: string },
+  findOptions: (keyword: string) => Promise<SelectOption[]>,
+) {
+  const selected = ref<{ value: number; label: string } | null>(null)
+  const results = ref<SelectOption[]>([])
+  const status = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
+  let generation = 0
 
-  try {
-    const users = await searchUsers(keyword)
-    if (generation !== userSearchGeneration) return
-
-    userOptions.value = users
-      .sort((a, b) => Number(a.deleted) - Number(b.deleted))
-      .map((user) => {
-        const username = user.username?.trim()
-        const label = username ? `${username} · ${user.email}` : user.email
-        return {
-          value: user.id,
-          label: user.deleted ? `${label} (${tx('已删除', 'Deleted')})` : label,
-        }
-      })
-    userSearchState.value = 'done'
-  } catch {
-    if (generation === userSearchGeneration) userSearchState.value = 'error'
+  function reset(keyword: string) {
+    generation++
+    results.value = []
+    status.value = keyword ? 'loading' : 'idle'
   }
-}
-function selectUser(value: SelectOption['value'], option: SelectOption | null) {
-  selectedUser.value = value === null ? null : option
-  resetUserSearch('')
-  void search()
+
+  async function lookup(keyword: string) {
+    if (!keyword) return
+    const current = generation
+    try {
+      const options = await findOptions(keyword)
+      if (current !== generation) return
+      results.value = options
+      status.value = 'done'
+    } catch {
+      if (current === generation) status.value = 'error'
+    }
+  }
+
+  function select(value: SelectOption['value'], option: SelectOption | null) {
+    selected.value = typeof value === 'number' && option ? { value, label: option.label } : null
+    reset('')
+    void search()
+  }
+
+  return reactive({
+    selected,
+    label: computed(() => selected.value?.label ?? labels().all),
+    options: computed(() => selected.value && status.value === 'idle'
+      ? [{ value: null, label: labels().all }]
+      : results.value),
+    loading: computed(() => status.value === 'loading'),
+    emptyText: computed(() => {
+      if (status.value === 'error') return labels().error
+      if (status.value === 'done') return labels().empty
+      return labels().hint
+    }),
+    reset,
+    lookup,
+    select,
+  })
 }
 async function load() {
   const generation = ++loadGeneration
   loading.value = true
   try {
     const params: Record<string, unknown> = { page: page.value, page_size: 20 }
-    if (selectedUser.value) params.user_id = selectedUser.value.value
+    if (userFilter.selected) params.user_id = userFilter.selected.value
+    if (keyFilter.selected) params.api_key_id = keyFilter.selected.value
     for (const [k, v] of Object.entries(filters.value)) if (v) params[k] = k === 'from' || k === 'until' ? new Date(v).toISOString() : v
     const result = await conversationAPI.list(params)
     if (generation !== loadGeneration) return
