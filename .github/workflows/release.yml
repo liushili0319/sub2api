@@ -42,7 +42,7 @@ env:
   # The fork's updater requires the archives and checksums from a full release.
   SIMPLE_RELEASE: ${{ github.repository != 'liushili0319/sub2api' && (inputs.simple_release == true || vars.SIMPLE_RELEASE == 'true') }}
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
-  PUBLISH_IMAGES: ${{ github.event_name == 'push' || inputs.publish_images == true }}
+  PUBLISH_IMAGES: ${{ inputs.publish_images == true }}
 
 jobs:
   prepare:
@@ -215,7 +215,7 @@ jobs:
     env:
       SIMPLE_RELEASE: ${{ needs.prepare.outputs.simple }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
-      PUBLISH_IMAGES: ${{ github.event_name == 'push' || inputs.publish_images == true }}
+      PUBLISH_IMAGES: ${{ inputs.publish_images == true }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
