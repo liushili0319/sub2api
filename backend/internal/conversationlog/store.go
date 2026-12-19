@@ -134,16 +134,43 @@ func (r *Recorder) worker() {
 				r.saved.Add(1)
 			}
 		case <-ticker.C:
+			start := time.Now()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, err := r.db.ExecContext(ctx, `DELETE FROM conversation_logs WHERE id IN
-				(SELECT id FROM conversation_logs WHERE created_at < $1 ORDER BY id LIMIT 1000)`,
-				time.Now().Add(-time.Duration(r.config.Load().RetentionDays)*24*time.Hour))
+			deleted, err := r.deleteExpired(ctx, start.Add(-time.Duration(r.config.Load().RetentionDays)*24*time.Hour))
+			status := ctx.Err()
 			cancel()
 			if err != nil {
-				slog.Warn("conversation logs: retention cleanup failed", "error", err)
+				slog.Warn("conversation logs: retention cleanup failed", "deleted", deleted, "elapsed", time.Since(start), "context_error", status, "error", err)
+			} else if deleted > 0 {
+				slog.Info("conversation logs: retention cleanup", "deleted", deleted, "elapsed", time.Since(start))
 			}
 		}
 	}
+}
+
+func (r *Recorder) deleteExpired(ctx context.Context, cutoff time.Time) (int64, error) {
+	const batchSize, tickLimit = 25, 1000
+	var deleted int64
+	for deleted < tickLimit {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		// Autocommit each batch so a timeout only rolls back the current DELETE.
+		result, err := r.db.ExecContext(ctx, `DELETE FROM conversation_logs WHERE id IN
+			(SELECT id FROM conversation_logs WHERE created_at < $1 ORDER BY id LIMIT $2)`, cutoff, batchSize)
+		if err != nil {
+			return deleted, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return deleted, err
+		}
+		deleted += n
+		if n < batchSize {
+			break
+		}
+	}
+	return deleted, nil
 }
 
 func (r *Recorder) insert(ctx context.Context, v Record) error {
