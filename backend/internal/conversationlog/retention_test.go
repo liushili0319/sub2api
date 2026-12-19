@@ -26,7 +26,7 @@ func TestDeleteExpired(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
+			t.Cleanup(func() { _ = db.Close() })
 			cutoff := time.Now()
 			expect := func() *sqlmock.ExpectedExec {
 				return mock.ExpectExec(`DELETE FROM conversation_logs .*created_at < \$1 ORDER BY id LIMIT \$2`).WithArgs(cutoff, 25)
