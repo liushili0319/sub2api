@@ -383,11 +383,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Bool("model_not_found", cls.ModelNotFound),
 						zap.Error(err),
 					)
-					message := cls.Message
 					if !cls.ModelNotFound {
-						message = "No available accounts: " + err.Error()
+						cls.Message = "No available accounts: " + err.Error()
 					}
-					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
+					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -775,11 +775,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Bool("model_not_found", cls.ModelNotFound),
 						zap.Error(err),
 					)
-					message := cls.Message
 					if !cls.ModelNotFound {
-						message = "No available accounts: " + err.Error()
+						cls.Message = "No available accounts: " + err.Error()
 					}
-					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
+					cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -1436,8 +1436,10 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		groupID = &apiKey.Group.ID
 		platform = apiKey.Group.Platform
 	}
+	ctx := c.Request.Context()
 	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
-		platform = forcedPlatform
+		platform = strings.TrimSpace(forcedPlatform)
+		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
 	}
 
 	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
@@ -1446,21 +1448,16 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
+	filter := h.gatewayService.ChannelModelFilter(ctx, groupID)
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
+		models := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
+		if len(models) == 0 {
+			models = defaultModelIDsForPlatform(platform)
+		}
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
-			source := availableModels
-			if len(source) == 0 {
-				source = defaultModelIDsForPlatform(service.PlatformComposite)
-			}
-			writeAllowlistedModelsList(c, service.PlatformComposite, apiKey.Group.ModelAllowlist.FilterForListing(source))
-			return
+			models = apiKey.Group.ModelAllowlist.FilterForListing(models)
 		}
-		if len(availableModels) > 0 {
-			writeModelsList(c, service.PlatformComposite, availableModels)
-			return
-		}
-		writeModelsList(c, service.PlatformComposite, defaultModelIDsForPlatform(service.PlatformComposite))
+		writeModelsList(c, platform, filter.FilterIDs(models))
 		return
 	}
 
@@ -1484,42 +1481,56 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		writeAllowlistedModelsList(c, platform, apiKey.Group.ModelAllowlist.FilterForListing(source))
+		writeAllowlistedModelsList(c, platform, filter.FilterIDs(apiKey.Group.ModelAllowlist.FilterForListing(source)))
 		return
 	}
 
 	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
-		writeModelsList(c, platform, availableModels)
+		writeModelsList(c, platform, filter.FilterIDs(availableModels))
 		return
 	}
 
 	// Fallback to default models
 	if platform == service.PlatformOpenAI {
-		writeModelsListResponse(c, openai.DefaultModels)
+		writeModelsListResponse(c, filterDefaultModels(openai.DefaultModels, filter, func(m openai.Model) string { return m.ID }))
 		return
 	}
 
 	if platform == service.PlatformGemini {
-		writeModelsListResponse(c, geminicli.DefaultModels)
+		writeModelsListResponse(c, filterDefaultModels(geminicli.DefaultModels, filter, func(m geminicli.Model) string { return m.ID }))
 		return
 	}
 	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, xai.DefaultModelIDs())
+		writeGrokModelsList(c, filter.FilterIDs(xai.DefaultModelIDs()))
 		return
 	}
 	if platform == service.PlatformTypeSafe {
-		writeModelsList(c, platform, []string{typesafe.JevLatestModel})
+		writeModelsList(c, platform, filter.FilterIDs([]string{typesafe.JevLatestModel}))
 		return
 	}
 
 	// ollama_cloud 账号侧清单缺失时回落实测默认目录（DefaultOllamaCloudModelIDs），
 	// 不得回落 Claude 默认模型。
 	if platform == service.PlatformOllamaCloud {
-		writeModelsList(c, platform, service.DefaultOllamaCloudModelIDs())
+		writeModelsList(c, platform, filter.FilterIDs(service.DefaultOllamaCloudModelIDs()))
 		return
 	}
 
-	writeModelsListResponse(c, claude.DefaultModels)
+	writeModelsListResponse(c, filterDefaultModels(claude.DefaultModels, filter, func(m claude.Model) string { return m.ID }))
+}
+
+// Keep platform metadata intact and leave the shared default catalog untouched.
+func filterDefaultModels[T any](models []T, filter service.ChannelModelFilter, id func(T) string) []T {
+	if filter == nil {
+		return models
+	}
+	out := make([]T, 0, len(models))
+	for _, model := range models {
+		if filter(id(model)) {
+			out = append(out, model)
+		}
+	}
+	return out
 }
 
 // CodexModels returns the effective group model list using the manifest shape
@@ -1532,14 +1543,19 @@ func (h *GatewayHandler) CodexModels(c *gin.Context) {
 		return
 	}
 
+	ctx := c.Request.Context()
 	forcedPlatform := ""
 	if value, exists := middleware2.GetForcePlatformFromContext(c); exists {
 		forcedPlatform = strings.TrimSpace(value)
+		if forcedPlatform != "" {
+			ctx = context.WithValue(ctx, ctxkey.ForcePlatform, forcedPlatform)
+		}
 	}
-	modelIDs := h.codexModelIDsForGroup(c.Request.Context(), apiKey.Group, forcedPlatform)
+	modelIDs := h.codexModelIDsForGroup(ctx, apiKey.Group, forcedPlatform)
 	modelIDs = service.FilterCodexModelIDsForGroup(modelIDs, apiKey.Group)
+	modelIDs = h.gatewayService.CodexChannelModelFilter(ctx, &apiKey.Group.ID).FilterIDs(modelIDs)
 	body, err := h.gatewayService.BuildCodexModelsManifestForGroup(
-		c.Request.Context(),
+		ctx,
 		apiKey.Group,
 		forcedPlatform,
 		modelIDs,
@@ -1776,7 +1792,7 @@ func defaultCodexModelIDsForPlatform(platform string) []string {
 	case service.PlatformDeepseek:
 		return []string{"deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"}
 	case service.PlatformMiniMax:
-		return []string{"MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}
+		return []string{"MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}
 	default:
 		return defaultModelIDsForPlatform(platform)
 	}
@@ -2447,6 +2463,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
+	service.BindErrorPassthroughService(c, h.errorPassthroughService)
 
 	_, ok = middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
@@ -2543,6 +2560,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		if err != nil {
 			reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
+			cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 			}
