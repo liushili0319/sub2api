@@ -209,12 +209,12 @@ func sanitizeResponse(b []byte, stream, mask bool) string {
 	var result strings.Builder
 	for _, event := range sseData(b) {
 		if event == "[DONE]" {
-			result.WriteString("data: [DONE]\n\n")
+			_, _ = result.WriteString("data: [DONE]\n\n")
 			continue
 		}
-		result.WriteString("data: ")
-		result.WriteString(sanitizeJSON([]byte(event), mask))
-		result.WriteString("\n\n")
+		_, _ = result.WriteString("data: ")
+		_, _ = result.WriteString(sanitizeJSON([]byte(event), mask))
+		_, _ = result.WriteString("\n\n")
 	}
 	return result.String()
 }
@@ -251,13 +251,13 @@ func contentText(v gjson.Result) string {
 	for _, part := range v.Array() {
 		switch part.Get("type").String() {
 		case "text", "input_text", "output_text":
-			text.WriteString(part.Get("text").String())
+			_, _ = text.WriteString(part.Get("text").String())
 		case "refusal":
-			text.WriteString(part.Get("refusal").String())
+			_, _ = text.WriteString(part.Get("refusal").String())
 		case "image_url", "input_image", "image":
-			text.WriteString("[image]")
+			_, _ = text.WriteString("[image]")
 		case "tool_result":
-			text.WriteString(contentText(part.Get("content")))
+			_, _ = text.WriteString(contentText(part.Get("content")))
 		}
 	}
 	return text.String()
@@ -285,8 +285,8 @@ func responseParts(j gjson.Result) (string, []any) {
 	tools := []any{}
 	if j.Get("choices").Exists() {
 		message := j.Get("choices.0.message")
-		text.WriteString(contentText(message.Get("content")))
-		text.WriteString(message.Get("refusal").String())
+		_, _ = text.WriteString(contentText(message.Get("content")))
+		_, _ = text.WriteString(message.Get("refusal").String())
 		for _, v := range message.Get("tool_calls").Array() {
 			tools = append(tools, v.Value())
 		}
@@ -295,11 +295,11 @@ func responseParts(j gjson.Result) (string, []any) {
 			if item.Get("type").String() == "function_call" {
 				tools = append(tools, item.Value())
 			} else {
-				text.WriteString(contentText(item.Get("content")))
+				_, _ = text.WriteString(contentText(item.Get("content")))
 			}
 		}
 	} else {
-		text.WriteString(contentText(j.Get("content")))
+		_, _ = text.WriteString(contentText(j.Get("content")))
 		for _, v := range j.Get("content").Array() {
 			if v.Get("type").String() == "tool_use" {
 				tools = append(tools, v.Value())
@@ -357,8 +357,8 @@ func parseResponse(body []byte, stream, mask bool) (string, json.RawMessage, boo
 				return text, out, true, failed
 			}
 		}
-		answer.WriteString(j.Get("choices.0.delta.content").String())
-		answer.WriteString(j.Get("choices.0.delta.refusal").String())
+		_, _ = answer.WriteString(j.Get("choices.0.delta.content").String())
+		_, _ = answer.WriteString(j.Get("choices.0.delta.refusal").String())
 		if f := j.Get("choices.0.finish_reason"); f.Exists() && f.Type != gjson.Null {
 			terminal = true
 		}
@@ -369,41 +369,50 @@ func parseResponse(body []byte, stream, mask bool) (string, json.RawMessage, boo
 				order = append(order, idx)
 			}
 			t := tools[idx]
-			fn := t["function"].(map[string]any)
-			t["id"] = t["id"].(string) + call.Get("id").String()
-			fn["name"] = fn["name"].(string) + call.Get("function.name").String()
-			fn["arguments"] = fn["arguments"].(string) + call.Get("function.arguments").String()
+			fn, ok := t["function"].(map[string]any)
+			if !ok {
+				continue
+			}
+			appendToolDelta(t, "id", call.Get("id").String())
+			appendToolDelta(fn, "name", call.Get("function.name").String())
+			appendToolDelta(fn, "arguments", call.Get("function.arguments").String())
 		}
 		if event == "response.output_text.delta" || event == "response.refusal.delta" {
-			answer.WriteString(j.Get("delta").String())
+			_, _ = answer.WriteString(j.Get("delta").String())
 		}
 		if event == "response.output_item.added" && j.Get("item.type").String() == "function_call" {
+			item, ok := j.Get("item").Value().(map[string]any)
+			if !ok {
+				continue
+			}
 			idx := int(j.Get("output_index").Int())
 			if tools[idx] == nil {
 				order = append(order, idx)
 			}
-			tools[idx] = j.Get("item").Value().(map[string]any)
+			tools[idx] = item
 		}
 		if event == "response.function_call_arguments.delta" {
 			idx := int(j.Get("output_index").Int())
 			if t := tools[idx]; t != nil {
-				old, _ := t["arguments"].(string)
-				t["arguments"] = old + j.Get("delta").String()
+				appendToolDelta(t, "arguments", j.Get("delta").String())
 			}
 		}
 		if event == "content_block_start" && j.Get("content_block.type").String() == "tool_use" {
+			block, ok := j.Get("content_block").Value().(map[string]any)
+			if !ok {
+				continue
+			}
 			idx := int(j.Get("index").Int())
 			if tools[idx] == nil {
 				order = append(order, idx)
 			}
-			tools[idx] = j.Get("content_block").Value().(map[string]any)
+			tools[idx] = block
 		}
 		if event == "content_block_delta" {
-			answer.WriteString(j.Get("delta.text").String())
+			_, _ = answer.WriteString(j.Get("delta.text").String())
 			if j.Get("delta.type").String() == "input_json_delta" {
 				if t := tools[int(j.Get("index").Int())]; t != nil {
-					old, _ := t["partial_json"].(string)
-					t["partial_json"] = old + j.Get("delta.partial_json").String()
+					appendToolDelta(t, "partial_json", j.Get("delta.partial_json").String())
 				}
 			}
 		}
@@ -414,4 +423,9 @@ func parseResponse(body []byte, stream, mask bool) (string, json.RawMessage, boo
 	}
 	out, _ := json.Marshal(redact(list, mask))
 	return answer.String(), out, terminal, failed
+}
+
+func appendToolDelta(tool map[string]any, field, delta string) {
+	previous, _ := tool[field].(string)
+	tool[field] = previous + delta
 }

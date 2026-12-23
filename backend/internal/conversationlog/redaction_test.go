@@ -99,7 +99,7 @@ func TestConfigUpdatePreservesOmittedRedactionAndAcceptsExplicitToggle(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
+			t.Cleanup(func() { _ = db.Close() })
 			r := fixture(true, 1<<20)
 			cfg := *r.config.Load()
 			cfg.RedactSensitive = tt.initial

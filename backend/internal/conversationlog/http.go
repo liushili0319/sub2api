@@ -130,7 +130,7 @@ func (r *Recorder) list(c *gin.Context) {
 		response.Error(c, 500, "Unable to list conversation logs")
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []Record{}
 	for rows.Next() {
 		v, err := scanRecord(rows)

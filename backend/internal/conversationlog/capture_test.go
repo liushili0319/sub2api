@@ -97,7 +97,7 @@ func TestSSEIsDeliveredBeforeHandlerFinishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	buf := make([]byte, 5)
 	if _, err = io.ReadFull(res.Body, buf); err != nil || string(buf) != "data:" {
 		t.Fatalf("first event delayed: %s %v", buf, err)
@@ -223,6 +223,23 @@ func TestProtocolParsers(t *testing.T) {
 	}
 }
 
+func TestToolDeltaKeepsExistingCallWhenStreamFormatsOverlap(t *testing.T) {
+	stream := `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","name":"lookup","arguments":"{"}}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"other"}}]}}]}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"}"}
+
+data: [DONE]
+
+`
+	_, calls, _, _ := parseResponse([]byte(stream), true, true)
+	var result []struct{ Name, Arguments string }
+	if json.Unmarshal(calls, &result) != nil || len(result) != 1 || result[0].Name != "lookup" || result[0].Arguments != "{}" {
+		t.Fatalf("unexpected tool calls: %s", calls)
+	}
+}
+
 func TestResponsesNullErrorIsRecordedAsCompleted(t *testing.T) {
 	r := fixture(true, 1024)
 	e := gin.New()
@@ -256,7 +273,7 @@ func TestDatabaseWriterAndShutdownDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	mock.ExpectQuery("SELECT enabled,retention_days,max_body_bytes,redact_sensitive").WillReturnRows(sqlmock.NewRows([]string{"enabled", "retention_days", "max_body_bytes", "redact_sensitive"}).AddRow(true, 7, 1048576, true))
 	mock.ExpectExec("INSERT INTO conversation_logs").WillReturnResult(sqlmock.NewResult(1, 1))
 	r := NewRecorder(db)

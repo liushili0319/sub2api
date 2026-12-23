@@ -39,7 +39,7 @@ func TestListReadsBinaryPreviewsAndOmitsBodies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	r := fixture(false, 1<<20)
 	r.db = db
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*) FROM conversation_logs WHERE TRUE")).
@@ -88,7 +88,7 @@ func TestListFiltersByUserAndAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	r := fixture(false, 1<<20)
 	r.db = db
 	condition := "WHERE TRUE AND user_id=$1 AND api_key_id=$2"
